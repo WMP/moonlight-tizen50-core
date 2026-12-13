@@ -191,7 +191,7 @@ Highlights since v0.2; the [Releases](../../releases) page has the full list.
 - **Native audio** (#37): the engine plays the decoded Opus through the TV's
   audio-io, with no message-port hop; Web Audio stays as an automatic fallback.
 - **Lower video latency** (#40): `nudge` pacing is the default for 60 fps
-  streams (target 100 ms, `mlTargetDepth(ms)` in the console); a missing H.264
+  streams (target 100 ms, a setting in the UI, persisted, or `mlTargetDepth(ms)` in the console); a missing H.264
   SPS `bitstream_restriction` is added; a one-time catch-up of the player queue
   after the start (#34).
 - **TV Game Mode** (#32, #34, #41, #42): on at the stream start, off at the stop,

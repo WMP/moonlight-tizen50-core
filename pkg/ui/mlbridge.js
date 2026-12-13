@@ -585,6 +585,39 @@
     } catch (e) { console.warn('[mlbridge] game mode off button not added: ' + errText(e)); }
   }
 
+  // Settings row for the nudge pacing target (mlTargetDepth). Each click goes to the next value in the list.
+  var DEPTH_STEPS = ['', '40', '50', '60', '70', '85', '100', '120', '150'];
+  function addTargetDepthButton() {
+    try {
+      var after = document.getElementById('gameModeOffMenu') || document.getElementById('gameModeMenu');
+      var row = after && after.parentNode;
+      if (!row || !row.parentNode || document.getElementById('targetDepthBtn')) return;
+      var cur = '';
+      try { cur = localStorage.getItem('mlTargetDepth') || ''; } catch (e) {}
+      var idx = DEPTH_STEPS.indexOf(cur);
+      if (idx < 0) { DEPTH_STEPS.push(cur); idx = DEPTH_STEPS.length - 1; }   // a value set from the console
+      var text = function () { return DEPTH_STEPS[idx] ? DEPTH_STEPS[idx] + ' ms' : 'Default'; };
+      var div = document.createElement('div');
+      div.className = 'setting-option';
+      div.innerHTML = '<label>Video latency target (nudge pacing)</label>' +
+        '<span class="mdl-list__item-text-body">- Lower = less latency, but the video may stutter. Default = 100 ms at 60 fps only. ' +
+        'A change back to Default applies after the app restarts.</span>' +
+        '<div id="targetDepthMenu"><button type="button" id="targetDepthBtn" class="mdl-button mdl-js-button mdl-js-ripple-effect" ' +
+        'aria-label="Video latency target"><span>' + text() + '</span></button></div>';
+      row.parentNode.insertBefore(div, row.nextSibling);
+      var btn = document.getElementById('targetDepthBtn');
+      if (!btn) return;
+      if (window.componentHandler) { try { window.componentHandler.upgradeElement(btn); } catch (e) {} }
+      btn.addEventListener('click', function () {
+        idx = (idx + 1) % DEPTH_STEPS.length;
+        window.mlTargetDepth(DEPTH_STEPS[idx] || 'default');
+        var span = btn.getElementsByTagName ? btn.getElementsByTagName('span')[0] : null;
+        if (span) span.textContent = text();
+        if (typeof window.snackbarLog === 'function') window.snackbarLog('Video latency target: ' + text());
+      });
+    } catch (e) { console.warn('[mlbridge] target depth button not added: ' + errText(e)); }
+  }
+
   // Send {cmd,id,...fields} and resolve with the reply map. timeoutMs 0 = no timeout.
   // cancelOnTimeout: also send cancelRequest when the timeout fires (openUrl).
   function bridgeCall(cmd, fields, timeoutMs, cancelOnTimeout) {
@@ -621,11 +654,21 @@
       // a[27] gameMode (the TV's game picture/low-latency mode), a[29] performanceStats (overlay at stream start)
       wantStats = !!a[29];
       streamGen++; gameModeOnStream = gameModeOnWanted = !!a[27]; liveGen = streamGen;
-      return call('startStream', {
-        host: a[0], w: a[2], h: a[3], fps: a[4], bitrate: a[5], rikey: a[6], rikeyid: a[7],
-        appVer: a[8], gfeVer: a[9], rtspUrl: a[10], codecMode: a[11],
-        audioConfig: a[19], videoCodec: a[24], hdr: String(!!a[25]), fullRange: String(!!a[26]),
-        gameMode: String(!!a[27])
+      function start() {
+        return call('startStream', {
+          host: a[0], w: a[2], h: a[3], fps: a[4], bitrate: a[5], rikey: a[6], rikeyid: a[7],
+          appVer: a[8], gfeVer: a[9], rtspUrl: a[10], codecMode: a[11],
+          audioConfig: a[19], videoCodec: a[24], hdr: String(!!a[25]), fullRange: String(!!a[26]),
+          gameMode: String(!!a[27])
+        });
+      }
+      var depth = '';
+      try { depth = localStorage.getItem('mlTargetDepth') || ''; } catch (e) {}
+      if (!depth) return start();
+      // the host runs requests concurrently: wait for the reply so the target is set before the stream starts
+      return call('targetDepth', { ms: depth }).then(start, function (e) {
+        console.warn('[mlbridge] stored target depth failed:', e);
+        return start();
       });
     },
     stopRequest: function () { stopPads(); audioCall('mlAudioStop'); return call('stopStream', {}); },
@@ -748,12 +791,22 @@
     return 'stats over video ' + (on ? 'on' : 'off') + ' requested';
   };
 
-  // mlTargetDepth(ms): the latency target of the nudge pacing, 20..500 ms (clamped by the engine), kept for
-  // the life of the app; it also turns on nudge pacing at any frame rate (nudge is the default only at 60 fps). rc is the applied value, -1 = refused (negative).
+  // mlTargetDepth(ms): the latency target of the nudge pacing, 20..500 ms (clamped by the engine); it also turns
+  // on nudge pacing at any frame rate (nudge is the default only at 60 fps). rc is the applied value, -1 = refused
+  // (negative). An accepted value is stored and sent again before each startStream (the host restarts with the app).
+  // mlTargetDepth('default') stores "default" (''); the engine has no reset call, so it applies after the next app start.
+  var DEPTH_KEY = 'mlTargetDepth';
   window.mlTargetDepth = function (ms) {
+    if (ms === null || ms === undefined || ms === 'default') {
+      try { localStorage.setItem(DEPTH_KEY, ''); } catch (e) {}
+      return 'target depth: default after the next app start';
+    }
     bridgeCall('targetDepth', { ms: String(ms) }, DEFAULT_TIMEOUT).then(function (r) {
       var msg = '[mlbridge] target depth ' + ms + ' -> rc ' + r.rc + (r.ms !== undefined ? ' ms ' + r.ms : '');
-      if (String(r.rc) !== '-1') console.log(msg); else console.warn(msg);
+      if (String(r.rc) !== '-1') {
+        console.log(msg);
+        try { localStorage.setItem(DEPTH_KEY, String(r.ms !== undefined ? r.ms : r.rc)); } catch (e) {}
+      } else console.warn(msg);
     }, function (e) {
       console.warn('[mlbridge] target depth failed:', e);
     });
@@ -907,6 +960,7 @@
   // common.domContentLoaded to skip the WASM load and fire moduleDidLoad() ourselves.
   document.addEventListener('DOMContentLoaded', function () {
     addGameModeOffButton();
+    addTargetDepthButton();
     disableUpdateCheck();   // index.js is loaded now; runs before attachListeners binds the button
     showBuild();
     trace('DOMContentLoaded: common.domContentLoaded exists =',

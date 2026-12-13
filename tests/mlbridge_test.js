@@ -413,6 +413,7 @@ test('game mode off button: created only with #gameModeMenu; click sends the ful
   byId.gameModeMenu = { parentNode: { parentNode: parent, nextSibling: null } };
   win.snackbarLog = function (m) { snacks.push(m); };
   domReady(); domReady();
+  inserted = inserted.filter(function (n) { return /gameModeOffBtn/.test(n.innerHTML); });   // the depth row is added too
   assert.strictEqual(inserted.length, 1, 'added once');
   assert.strictEqual(inserted[0].className, 'setting-option');
   function gmCalls() { return sent.map(fields).filter(function (f) { return f.cmd === 'tvGameMode'; }); }
@@ -436,7 +437,7 @@ test('game mode off button: created only with #gameModeMenu; click sends the ful
   reply(gmCalls()[3].id, { rc: '0' }); await tick();
   assert.ok(logs.indexOf('[mlbridge] TV game mode off (settings) -> rc ?/0') >= 0);
   assert.strictEqual(snacks[1], 'TV game mode off failed: rc ?/0');
-  delete byId.gameModeMenu; delete byId.gameModeOffBtn; delete win.snackbarLog;
+  delete byId.gameModeMenu; delete byId.gameModeOffBtn; delete byId.targetDepthBtn; delete win.snackbarLog;
 });
 
 test('TV game mode is switched on again 2 s after Connection Established', async function () {
@@ -519,6 +520,90 @@ test('mlTargetDepth sends targetDepth and logs rc and ms', async function () {
   win.mlTargetDepth(50);
   reply(fields(sent[3]).id, { error: 'not supported' }); await tick();
   assert.ok(warns.some(function (w) { return w.indexOf('[mlbridge] target depth failed') === 0; }));
+  sandbox.localStorage._d.mlTargetDepth = '';   // keep later tests on the default
+});
+
+test('mlTargetDepth persists only an accepted value; default stores nothing to send', async function () {
+  var ls = sandbox.localStorage._d;
+  sent.length = 0; ls.mlTargetDepth = '';
+  win.mlTargetDepth(70);
+  assert.strictEqual(ls.mlTargetDepth, '', 'not stored before the reply');
+  reply(fields(sent[0]).id, { rc: '-1', ms: '100' }); await tick();
+  assert.strictEqual(ls.mlTargetDepth, '', 'refused value not stored');
+  win.mlTargetDepth(10);
+  reply(fields(sent[1]).id, { rc: '20', ms: '20' }); await tick();
+  assert.strictEqual(ls.mlTargetDepth, '20', 'the applied (clamped) value is stored');
+  win.mlTargetDepth(60);
+  reply(fields(sent[2]).id, { rc: '60' }); await tick();
+  assert.strictEqual(ls.mlTargetDepth, '60', 'rc is used without ms');
+  win.mlTargetDepth(90);
+  reply(fields(sent[3]).id, { error: 'x' }); await tick();
+  assert.strictEqual(ls.mlTargetDepth, '60', 'an error keeps the old value');
+  sent.length = 0;
+  assert.ok(/default/.test(win.mlTargetDepth('default')));
+  assert.strictEqual(ls.mlTargetDepth, ''); assert.strictEqual(sent.length, 0);
+  ls.mlTargetDepth = '60'; win.mlTargetDepth(null);
+  assert.strictEqual(ls.mlTargetDepth, ''); assert.strictEqual(sent.length, 0);
+});
+
+test('startRequest sends a stored targetDepth first and starts the stream after its reply', async function () {
+  var ls = sandbox.localStorage._d;
+  ls.mlTargetDepth = '70';
+  sent.length = 0;
+  var p = win.sendMessage('startRequest', ['host', 47989, 1920, 1080, 60, 20000, 'abcd', 7]);
+  assert.strictEqual(sent.length, 1);
+  var f = fields(sent[0]);
+  assert.strictEqual(f.cmd, 'targetDepth'); assert.strictEqual(f.ms, '70');
+  reply(f.id, { rc: '70', ms: '70' }); await tick();
+  assert.strictEqual(sent.length, 2);
+  assert.strictEqual(fields(sent[1]).cmd, 'startStream');
+  reply(fields(sent[1]).id, {}); await p;
+  sent.length = 0;
+  p = win.sendMessage('startRequest', ['host', 47989, 1920, 1080, 60, 20000, 'abcd', 7]);
+  reply(fields(sent[0]).id, { error: 'not supported' }); await tick();
+  assert.strictEqual(sent.length, 2, 'the stream starts after a failed targetDepth');
+  assert.strictEqual(fields(sent[1]).cmd, 'startStream');
+  assert.ok(warns.some(function (w) { return w.indexOf('[mlbridge] stored target depth failed') === 0; }));
+  reply(fields(sent[1]).id, {}); await p;
+  ls.mlTargetDepth = '';
+  sent.length = 0; handled.length = 0;
+});
+
+test('target depth button: created only with #gameModeMenu, click cycles and persists', async function () {
+  var ls = sandbox.localStorage._d, inserted = [], btnClick = null, snacks = [], span = { textContent: '' };
+  ls.mlTargetDepth = '';
+  domReady();
+  assert.strictEqual(byId.targetDepthBtn, undefined, 'no #gameModeMenu: no button');
+  var parent = { insertBefore: function (n) {
+    inserted.push(n);
+    if (/targetDepthBtn/.test(n.innerHTML)) byId.targetDepthBtn = {
+      getElementsByTagName: function () { return [span]; },
+      addEventListener: function (ev, f) { if (ev === 'click') btnClick = f; } };
+  } };
+  byId.gameModeMenu = { parentNode: { parentNode: parent, nextSibling: null } };
+  win.snackbarLog = function (m) { snacks.push(m); };
+  domReady(); domReady();
+  var mine = inserted.filter(function (n) { return /targetDepthBtn/.test(n.innerHTML); });
+  assert.strictEqual(mine.length, 1, 'added once');
+  assert.ok(/<span>Default<\/span>/.test(mine[0].innerHTML));
+  sent.length = 0;
+  btnClick();
+  var f = fields(sent[0]);
+  assert.strictEqual(f.cmd, 'targetDepth'); assert.strictEqual(f.ms, '40');
+  assert.strictEqual(span.textContent, '40 ms');
+  reply(f.id, { rc: '40', ms: '40' }); await tick();
+  assert.strictEqual(ls.mlTargetDepth, '40');
+  for (var i = 0; i < 7; i++) btnClick();   // 50 60 70 85 100 120 150
+  assert.strictEqual(span.textContent, '150 ms');
+  assert.strictEqual(fields(sent[sent.length - 1]).ms, '150');
+  var n = sent.length;
+  btnClick();
+  assert.strictEqual(span.textContent, 'Default');
+  assert.strictEqual(sent.length, n, 'Default sends nothing');
+  assert.strictEqual(ls.mlTargetDepth, '');
+  assert.strictEqual(snacks[snacks.length - 1], 'Video latency target: Default');
+  delete byId.gameModeMenu; delete byId.gameModeOffBtn; delete byId.targetDepthBtn; delete win.snackbarLog;
+  ls.mlTargetDepth = ''; sent.length = 0;
 });
 
 test('toggleStats logs the osd field of the reply', async function () {
