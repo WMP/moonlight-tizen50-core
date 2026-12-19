@@ -401,6 +401,29 @@ The one thing **not** in the image: `tv-libs/` — the `.so` libraries copied fr
 `libcrypto.so.1.0.0` and `libcurl.so.4` from it) and mount `tv-libs` at
 `/opt/tizen-deps/tv-libs`.
 
+For development without a copy of the TV libraries, the optional
+`prepare-tv-link-libs.sh` prepares the same six linker inputs using public
+Tizen 5.0 Ecore RPMs, cross-built OpenSSL 1.0.2o and curl 7.59.0, and a
+link-only ESPlusPlayer stub. The resulting engine still depends on the
+TV's own libraries at runtime. The generated files are for the build mount
+only and must never be installed on the TV or included in the app packages.
+
+Run the dependency preparation once, with network access, using the build
+image after step 2 below:
+
+```bash
+docker run --rm -v "$PWD":/work/repo \
+  ghcr.io/<owner>/moonlight-tizen-build:latest \
+  bash /work/repo/prepare-tv-link-libs.sh /work/repo/tv-libs
+```
+
+Then use `"$PWD/tv-libs"` in place of `/path/to/tv-libs` in step 3.
+Alternatively, on a Linux host with `curl`, `bsdtar` (libarchive-tools),
+`make`, `perl` and `xz` installed and both dependency fetch scripts completed,
+run `DEPS=./tizen-deps BPD=./backport-deps bash prepare-tv-link-libs.sh`.
+The script refuses an existing output directory, so it can also be used
+alongside a developer's existing TV library mount.
+
 ```bash
 # 1. one-time: get the web UI + moonlight-common-c (submodule)
 git submodule update --init --depth 1 third_party/moonlight-tizen
