@@ -33,6 +33,9 @@ curl -fsSL \
 tar -xf tv-libs.tar -C tdeps
 test -f tdeps/tv-libs/usr/lib/libesplusplayer.so \
   || { echo "tv-libs tarball missing usr/lib/libesplusplayer.so"; exit 1; }
+# Packages must link against the TV's own library, never the stub from prepare-tv-link-libs.sh.
+grep -q _ZN10plusplayer tdeps/tv-libs/usr/lib/libesplusplayer.so \
+  || { echo "::error::libesplusplayer.so in the tv-libs tarball is a link-only stub, not the TV library"; exit 1; }
 
 # 3. Packages
 mkdir -p out
