@@ -324,6 +324,7 @@ static void rebuild_slow(struct rb_job *j) {
   int st = esplusplayer_stop(j->old), cl = esplusplayer_close(j->old);
   MLT("rebuild: stop -> %d, close -> %d", st, cl); (void)st; (void)cl;
   esplusplayer_handle np = esplusplayer_create();
+  const char *failure = "rebuild: no player";
   MLT("rebuild: esplusplayer_create -> %p", (void *)np);
   if (np) {
     set_callbacks(np);
@@ -334,9 +335,15 @@ static void rebuild_slow(struct rb_job *j) {
     MLT("rebuild: esplusplayer_add_video_stream_info -> %d", ok);
     mldiag_player("rb_addv", ok);
 #ifdef ML_ENABLE_AC3
-    if (j->add_audio && !j->add_audio(np, &s_ac3_info)) {
-      esplusplayer_close(np);
-      np = NULL;
+    if (j->add_audio) {
+      ok = j->add_audio(np, &s_ac3_info);
+      mldiag_player("rb_adda", ok);
+      MLT("rebuild: esplusplayer_add_audio_stream_info -> %d", ok);
+      if (!ok) {
+        esplusplayer_close(np);
+        np = NULL;
+        failure = "rebuild: add AC-3 stream failed";
+      }
     }
 #endif
   }
@@ -346,7 +353,7 @@ static void rebuild_slow(struct rb_job *j) {
     if (np) { esplusplayer_stop(np); esplusplayer_close(np); }
     return;
   }
-  if (!np) { set_fatal(ML_ERR_PLAYER_NOT_STARTED, "rebuild: no player"); pthread_mutex_unlock(&s_lock); return; }   /* no tick branch runs without a player */
+  if (!np) { set_fatal(ML_ERR_PLAYER_NOT_STARTED, failure); pthread_mutex_unlock(&s_lock); return; }   /* no tick branch runs without a player */
   s_pl = np;
   ecore_main_loop_thread_safe_call_async(rebuild_display_main, (void *)(uintptr_t)s_gen);
   pthread_mutex_unlock(&s_lock);

@@ -24,7 +24,7 @@ static char s_first[FIRST_N][LINE_MAX_CC + 1], s_last[LAST_N][LINE_MAX_CC + 1];
 static int s_nlines;                      /* total cc lines seen */
 static char s_out[OUT_MAX]; static int s_code;
 static int s_vfmt, s_vw, s_vh, s_vfps, s_vrc, s_vset;
-static int s_rb_open = -99, s_rb_addv = -99, s_rb_disp = -99, s_rb_prep = -99;   /* player rebuild steps */
+static int s_rb_open = -99, s_rb_addv = -99, s_rb_adda = -99, s_rb_disp = -99, s_rb_prep = -99;   /* player rebuild steps */
 static int s_open = -99, s_win = -99, s_prep = -99, s_pdone = -99, s_start = -99, s_state = -99;   /* -99 = not reached */
 static int s_cu_n, s_cu_depth = -1, s_cu_rc = -99;   /* catch-up seek: count, depth before, result; -1/-99 = not reached */
 static int s_osd_want, s_osd_win;   /* stats overlay: want survives mldiag_reset (engine lifetime), win result is per session */
@@ -44,6 +44,7 @@ static int s_aout_off = -1, s_aout_end;   /* where the aout section sits in s_ou
 static int s_adec_err;                    /* last libopus error */
 static int s_aout;                        /* audio output: 0 not reached, 1 callback present, 2 none (no callback), 3 native, 4 native -> callback fallback, 5 AC-3 */
 static char s_aio_reason[48] = "-";       /* why the native output is not used (audio_opus.c token) */
+static int s_ac3_fallback;                /* why AC-3 could not be started, independent of the PCM route */
 static unsigned s_an_frames, s_an_under, s_an_over, s_an_drops;   /* native audio-io counters (last report kept) */
 static int s_an_bufms;                    /* ring-buffer fill in ms at the last report */
 static int s_pad_rc;                      /* last failed pad call rc */
@@ -97,6 +98,7 @@ void mldiag_pad(int arrival, int rc) {
 }
 
 void mldiag_aout_ac3(void) { __atomic_store_n(&s_aout, 5, __ATOMIC_RELAXED); }
+void mldiag_ac3_fallback(int reason) { __atomic_store_n(&s_ac3_fallback, reason, __ATOMIC_RELAXED); }
 void mldiag_aout(int has_cb) { __atomic_store_n(&s_aout, has_cb ? 1 : 2, __ATOMIC_RELAXED); }
 void mldiag_aout_native(int active) { __atomic_store_n(&s_aout, active ? 3 : 4, __ATOMIC_RELAXED); }
 /* Why the native output is not used; shown in the "aout webaudio fallback=native" variant.
@@ -128,7 +130,12 @@ void mldiag_sps(int state, int profile, int level, int ref_frames, int poc_type,
   pthread_mutex_unlock(&s_mu);
 }
 void mldiag_idr_retry(void) { INC(C_IDRRETRY); }
-void mldiag_rebuild(void) { INC(C_REBUILD); }
+void mldiag_rebuild(void) {
+  pthread_mutex_lock(&s_mu);
+  INC(C_REBUILD);
+  s_rb_open = s_rb_addv = s_rb_adda = s_rb_disp = s_rb_prep = -99;
+  pthread_mutex_unlock(&s_mu);
+}
 void mldiag_catchup(int depth_ms, int seek_ok) {
   pthread_mutex_lock(&s_mu); s_cu_n++; s_cu_depth = depth_ms; s_cu_rc = seek_ok; pthread_mutex_unlock(&s_mu);
 }
@@ -147,7 +154,8 @@ void mldiag_reset(const mldiag_cfg *cfg) {
   memset(s_c, 0, sizeof s_c); s_ctl_iv = -1; s_pad_rc = 0; s_adec_err = 0;
   s_aout = 0; s_abytes = 0; s_adrops = s_asent = s_asendfail = 0; s_aout_off = -1; s_aio_reason[0] = '-'; s_aio_reason[1] = 0;
   s_an_frames = s_an_under = s_an_over = s_an_drops = 0; s_an_bufms = 0;
-  s_rb_open = s_rb_addv = s_rb_disp = s_rb_prep = -99;
+  s_ac3_fallback = 0;
+  s_rb_open = s_rb_addv = s_rb_adda = s_rb_disp = s_rb_prep = -99;
   s_sps_set = 0;
   s_cu_n = 0; s_cu_depth = -1; s_cu_rc = -99; s_osd_win = 0;
   memset(s_first, 0, sizeof s_first); memset(s_last, 0, sizeof s_last);
@@ -252,6 +260,7 @@ void mldiag_player(const char *what, int rc) {
   else if (!strcmp(what, "win")) s_win = rc; else if (!strcmp(what, "prep")) { s_prep = rc; s_t_prep = now_ms(); } else if (!strcmp(what, "start")) s_start = rc;
   else if (!strcmp(what, "state")) s_state = rc;
   else if (!strcmp(what, "rb_open")) s_rb_open = rc; else if (!strcmp(what, "rb_addv")) s_rb_addv = rc;
+  else if (!strcmp(what, "rb_adda")) s_rb_adda = rc;
   else if (!strcmp(what, "rb_disp")) s_rb_disp = rc; else if (!strcmp(what, "rb_prep")) s_rb_prep = rc;
   pthread_mutex_unlock(&s_mu);
 }
@@ -273,6 +282,11 @@ static void aout_text(char *d, size_t n) {
     snprintf(d, n, " | aout webaudio frames=%u bytes=%llu sent=%d drops=%d sendfail=%d", GET(C_AFRAMES), GET_A(s_abytes), GET_A(s_asent), GET_A(s_adrops), GET_A(s_asendfail));
   else
     snprintf(d, n, " | aout none reason=%s", a == 2 ? "no-callback" : "-");
+  int ac3 = GET_A(s_ac3_fallback);
+  if (ac3) {
+    size_t len = strlen(d);
+    snprintf(d + len, n - len, " ac3_fallback=%s", ac3 == MLDIAG_AC3_ENCODER_INIT ? "encoder-init" : "player-stream");
+  }
 }
 
 static const char *code_name(int c) {
@@ -322,7 +336,7 @@ void mldiag_fail(int code, int stage, const char *stage_name, int host_feature_f
     ADD(" sps=%s/p%d/l%d/ref%d/poc%d/vui%d/%s", s_sps[0] == MLDIAG_SPS_ADDED ? "added" : s_sps[0] == MLDIAG_SPS_KEPT ? "kept" : "off",
         s_sps[1], s_sps[2], s_sps[3], s_sps[4], s_sps[5] ? 1 : 0, brS);
   }
-  ADD(" | player open=%d win=%d prep=%d pdone=%d start=%d state=%d rebuilds=%u rb=%d/%d/%d/%d vsub=%u asub=%u subfail=%u/%d vfail=%u/%d afail=%u/%d adec=%u adec_fail=%u/%d err=%u/%u", s_open, s_win, s_prep, s_pdone, s_start, s_state, GET(C_REBUILD), s_rb_open, s_rb_addv, s_rb_disp, s_rb_prep,
+  ADD(" | player open=%d win=%d prep=%d pdone=%d start=%d state=%d rebuilds=%u rb=%d/%d/%d/%d rb_adda=%d vsub=%u asub=%u subfail=%u/%d vfail=%u/%d afail=%u/%d adec=%u adec_fail=%u/%d err=%u/%u", s_open, s_win, s_prep, s_pdone, s_start, s_state, GET(C_REBUILD), s_rb_open, s_rb_addv, s_rb_disp, s_rb_prep, s_rb_adda,
       GET(C_VSUB), GET(C_ASUB), GET(C_SUBFAIL), s_sub_last_bad, GET(C_VSUBFAIL), s_vfail_last, GET(C_ASUBFAIL), s_afail_last,
       GET(C_ADEC), GET(C_ADECFAIL), __atomic_load_n(&s_adec_err, __ATOMIC_RELAXED), player_errors, player_last_error);
   if (s_cu_n) ADD(" catchup=%d/%d/%d", s_cu_n, s_cu_depth, s_cu_rc); else ADD(" catchup=0/-/-");
@@ -334,7 +348,7 @@ void mldiag_fail(int code, int stage, const char *stage_name, int host_feature_f
   for (int i = 0; i < 4; i++) { if (ev[i] < 0 || s_t_prep < 0) snprintf(tS[i], sizeof tS[i], "-"); else snprintf(tS[i], sizeof tS[i], "%lld", ev[i] - s_t_prep); }
   for (int i = 0; i < 2; i++) { if (pv[i] < 0) snprintf(pS[i], sizeof pS[i], "-"); else snprintf(pS[i], sizeof pS[i], "%lld", pv[i]); }
   ADD(" | prep-t pdone=%s err=%s v1=%s a1=%s vpts1=%s apts1=%s", tS[0], tS[1], tS[2], tS[3], pS[0], pS[1]);
-  char aS[160];
+  char aS[224];
   aout_text(aS, sizeof aS);
   s_aout_off = o;
   ADD("%s", aS);
@@ -365,7 +379,7 @@ int mldiag_last(char *buf, int len) {
   int c = s_code;
   if (buf && len > 0) {
     if (s_aout_off >= 0 && s_aout_end > s_aout_off) {
-      char aS[160];
+      char aS[224];
       aout_text(aS, sizeof aS);
       snprintf(buf, (size_t)len, "%.*s%s%s", s_aout_off, s_out, aS, s_out + s_aout_end);
     } else snprintf(buf, (size_t)len, "%s", s_out);

@@ -1,7 +1,10 @@
 /*
  * audio_opus.c - moonlight-common-c AUDIO_RENDERER_CALLBACKS. The host's Opus frames are
  * decoded in the engine with libopus (fixed point, from the submodule; libopus_tv.a) to S16LE
- * PCM. Two output paths:
+ * PCM. Three output paths:
+ *
+ *  - AC-3 (optional 5.1): encode the decoded PCM and submit AC-3 frames on the
+ *    ESPlusPlayer timeline (audio_ac3.c). If setup fails, use the PCM paths below.
  *
  *  - native (preferred): the TV's capi-media-audio-io (audio_out_*), dlopen'd at audio init
  *    (never a link-time dependency: the engine must load on TVs without it). The decoded
@@ -14,8 +17,7 @@
  *  - callback (fallback, the old path): ml_engine_set_audio_cb (mlengine.h); the host sends
  *    the PCM to the web UI, which plays it with Web Audio (pkg/ui/mlaudio.js).
  *
- * Platform limitation: the TV player rejects engine-fed audio streams, so the esplusplayer
- * carries only video (esplus_player.c) and audio does not share its clock.
+ * The PCM paths run independently of ESPlusPlayer's clock.
  * Without any output at init the stream goes on without sound: init still returns 0 and
  * decodeAndPlaySample returns at once (no decode: nobody could play it).
  */
@@ -397,8 +399,13 @@ static int ar_init(int audioConfig, const POPUS_MULTISTREAM_CONFIGURATION cfg, v
 
 #ifdef ML_ENABLE_AC3
   if (want_ac3) {
-    s_ac3 = ml_ac3_open(s_rate, s_channels) && esplus_enable_ac3();
-    if (!s_ac3) { ALOG("AC-3 unavailable, falling back to the PCM callback\n"); ml_ac3_close(); }
+    int encoder_ready = ml_ac3_open(s_rate, s_channels);
+    s_ac3 = encoder_ready && esplus_enable_ac3();
+    if (!s_ac3) {
+      mldiag_ac3_fallback(encoder_ready ? MLDIAG_AC3_PLAYER_STREAM : MLDIAG_AC3_ENCODER_INIT);
+      ALOG("AC-3 %s failed, falling back to PCM output\n", encoder_ready ? "stream setup" : "encoder init");
+      ml_ac3_close();
+    }
     esplus_prepare();
     ml_ac3_ready(s_ac3);
     if (s_ac3) {
@@ -419,11 +426,7 @@ static int ar_init(int audioConfig, const POPUS_MULTISTREAM_CONFIGURATION cfg, v
     esplus_stats.aout_route = s_cb ? 1 : 0;
     mldiag_aout(s_cb != NULL);              /* which output this session uses (may be none) */
     if (s_cb) mldiag_aout_native(0);        /* ...after a failed native attempt: the fallback variant of the section */
-#ifdef ML_ENABLE_AC3
-    mldiag_aout_reason(want_ac3 ? "ac3-unavailable" : s_aio_reason);
-#else
     mldiag_aout_reason(s_aio_reason);
-#endif
     ALOG("audio output: callback path (%s; native reason: %s)\n", s_cb ? "set" : "missing", s_aio_reason);
     if (!s_cb) { ALOG("audio output unavailable (no callback)\n"); MLT("audio output unavailable (no callback)"); }
     else { ALOG("init %d Hz, %d ch, %d samples/frame, PCM S16LE -> callback path\n", cfg->sampleRate, cfg->channelCount, cfg->samplesPerFrame); }

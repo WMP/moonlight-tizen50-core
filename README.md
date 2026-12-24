@@ -42,8 +42,9 @@ Tested on real hardware (Tizen 5.0, Muse.M, armv7l) with a Wolf host, unless not
 | Keyboard / mouse input | untested | engine path exists |
 | TV Game Mode during a stream (#32, #41, #42) | **works** | tested on the TV (2026-11): on at stream start, off at stream stop, and still off after you leave Moonlight. The TV sometimes refuses the first call (`rc -2`); the UI repeats it 2 s later |
 | Rumble feedback | **todo** | |
-| Surround sound (5.1/7.1) | **todo** | audio-io takes mono/stereo only; a 5.1 stream falls back to Web Audio (not tested) |
-| A/V sync (shared audio clock) | **todo** | audio and video run on separate clocks (audio-io and the video player) |
+| Dolby Digital 5.1 | **works** | optional AC-3 output confirmed with a Sunshine host, a Tizen 5.0 TV, and a Denon AVR reporting Dolby Digital `3/2/.1` |
+| PCM surround (5.1/7.1) | **todo** | audio-io takes mono/stereo only. PCM surround uses Web Audio |
+| A/V sync (shared audio clock) | **partial** | AC-3 uses the video player's clock. Audio-io and Web Audio have separate clocks |
 | Player stall recovery (`MLENGINE_RECOVER_MAX`) | **todo** | implemented, off by default until validated |
 
 The debug packages (`-debug` file suffix) log everything: see
@@ -248,7 +249,8 @@ parts and replacing the EMSS video/audio path with a native engine built on
 │  makeCert / pair / startStream / input / tvGameMode          │
 │    → moonlight-common-c + libgamestream (stream, pairing)    │
 │    → esplusplayer: hardware video on the TV video plane      │
-│    → audio-io: Opus decoded to PCM, played natively          │
+│    → Opus → PCM → audio-io or Web Audio                       │
+│    → optional 5.1 AC-3 → esplusplayer                         │
 │    → avoc: the TV game mode                                  │
 └──────────────────────────────────────────────────────────────┘
 ```
@@ -261,35 +263,41 @@ menu/launcher.
 **Queue depth.** `depth_ms` = the PTS of the last video packet accepted by the
 player minus `esplusplayer_get_playing_time`: how far ahead of the screen the
 player queue is. A sampler thread reads it every `MLENGINE_DEPTH_POLL_MS` (the
-counters and the sampler also run in release builds). `audio_depth_ms` is always 0: the
-player has no audio stream.
+counters and the sampler also run in release builds). `audio_depth_ms` is
+unpopulated. For AC-3, `aout ac3` reports the encoder queue in `buf_ms`.
 
-**Audio.** The esplusplayer carries video only. Platform limitation: the TV player rejects engine-fed
-audio streams. The engine decodes the host's Opus with libopus (fixed point, from the submodule;
-`build-deps-lib.sh` makes `libopus_tv.a`) and plays the PCM S16LE **natively** through
-`libcapi-media-audio-io` (`audio_out_*`, dlopen'd at session start; mono/stereo — 5.1 falls back),
-fed by a ring buffer (target 50 ms, hard cap ~100 ms: above it the oldest data is dropped, counted)
-on its own worker thread; the receive thread only copies into the ring. If the library is missing
-or create/prepare/write fails (also mid-session), the session falls back to the old path: the PCM
-goes to the host through `ml_engine_set_audio_cb` (`mlengine.h`; set before the stream starts),
-the host sends it to the UI as `mlaudio` events and the UI plays it with Web Audio
+**Audio.** The engine decodes the host's Opus to signed 16-bit PCM with libopus (fixed point, from the submodule).
+Select **5.1 Surround (Dolby Digital / AC-3)** under **Settings → Audio Settings → Audio configuration**
+to request a 5.1 Opus stream. The engine encodes the six decoded channels as 448 kbps AC-3
+and submits them alongside video to esplusplayer. When the playback timeline rebases after a
+video gap or player rebuild, the engine keeps the newest queued AC-3 frame to avoid carrying
+forward stale audio. If AC-3 fails to initialize, the engine falls back to the PCM paths.
+
+For PCM output, the engine plays mono or stereo **natively** through
+`libcapi-media-audio-io` (`audio_out_*`, loaded at session start). A worker thread reads a ring
+buffer (50 ms target, ~100 ms cap) and the receive thread copies into it. For multichannel PCM,
+or if audio-io is unavailable or fails, the engine sends PCM to the host through
+`ml_engine_set_audio_cb` (`mlengine.h`, set before the stream starts).
+The host sends it to the UI as `mlaudio` events and the UI plays it with Web Audio
 (`pkg/ui/mlaudio.js`, jitter buffer default 100 ms). The host asks
-`ml_engine_get_audio_route` (new; an old engine = the callback path) after Connection Established
-and on every stats tick, starts the `mlaudio` sender only on the callback route, and tells the UI
-with an `mlaroute` event (`native|webaudio|none`); the UI stops its Web Audio scheduler when the
-route is native. The `ML-ERROR` line shows `aout native frames=<n> underruns=<n> overruns=<n>
+`ml_engine_get_audio_route` after Connection Established and on every stats tick. It starts
+the `mlaudio` sender only on the callback route, which is the default for older engines,
+and reports the route in an `mlaroute` event (`native|webaudio|none`). The UI stops its
+Web Audio scheduler when the route is native. The `ML-ERROR` line shows `aout native frames=<n> underruns=<n> overruns=<n>
 drops=<n> buf_ms=<n>` (the ring counters), `aout webaudio fallback=native reason=<token>
 frames=... sendfail=<n>` (a native attempt failed: `no-library`, `no-symbols`, `channels-<n>`,
 `create-<rc>`, `prepare-<rc>`, `write-<rc>`, `oom`, `no-thread`), plain
 `aout webaudio frames=<n> ...` (an old engine), or `aout none reason=no-callback` (the stream
-then has no sound). The overlay (`toggleStats`) shows the native counters through
-`ml_engine_get_audio_stats` (new). Audio does not share the player clock, so there is no
-engine-side A/V sync.
+then has no sound). For AC-3 output it shows `aout ac3 frames=<n> underruns=<n> drops=<n> buf_ms=<n>`.
+The counts are accepted AC-3 frames, same-timeline resyncs, and discarded frames.
+`buf_ms` is the encoder queue fill at the last report. After an AC-3 setup failure,
+`ac3_fallback=encoder-init` or `ac3_fallback=player-stream` identifies the failed step.
+The overlay (`toggleStats`) shows the native counters through `ml_engine_get_audio_stats`.
 
 **Start retry.** If no video packet has reached the player 300 ms after prepare, the engine asks for an IDR frame again
 (every 500 ms, at most 10 times): the first request can be lost before the host pipeline is up.
 
-**Pacing modes** (`MLENGINE_LATENCY_MODE`, video only):
+**Video pacing modes** (`MLENGINE_LATENCY_MODE`)
 
 | Mode | Video PTS |
 |---|---|
@@ -298,6 +306,8 @@ engine-side A/V sync.
 | `arrival` (experimental) | the TV's monotonic clock at submit, from the first frame |
 
 In all modes video PTS are strictly increasing (the player's PTS unit is 1 ms).
+AC-3 audio PTS are anchored to video at startup and on a rebase, then advance in 32 ms steps.
+A positive `nudge` correction can move video earlier relative to audio between rebases.
 
 **Backpressure.** A `FULL` submit is retried 3 times (2 ms apart); then the frame
 is dropped (`dropped_full`). With `MLENGINE_DROP_AFTER_MS` > 0, a non-IDR frame is
@@ -329,15 +339,17 @@ app took the player) is final: only `stop()` leaves it, so it never triggers a
 recovery. The recovery watchdog never ends the session itself.
 
 **Player rebuild.** When `start()` fails after prepare, or the playing time cannot be read for 2 s (or `MLENGINE_STALL_MS`,
-if larger) while frames arrive, the engine rebuilds the player once before the fatal watchdogs act: stop, close, create, open,
-the cached video stream info, then (on the ecore main loop, without waiting) display and `prepare_async`. The video
+if larger) while frames arrive, the engine rebuilds the player once before the fatal watchdogs act. It stops, closes,
+creates, and opens the player, restores the cached video stream info and AC-3 track when active, then displays
+and calls `prepare_async` on the ecore main loop without waiting. The video
 sink drops frames until an IDR and restarts its PTS at 0. At most `MLENGINE_PLAYER_REBUILD_MAX` rebuilds per session (default 1, 0 = off). The
 watchdog timers restart with the rebuild, so a second failure ends the session as before. It needs the window and the
 cached stream info; the count is `rebuilds=` in the `ML-ERROR` line. The display step runs on the ecore main loop, so
 the rebuild completes only in the .NET host (which runs that loop). The CLI harness (`mlclient/main.c`) runs no such loop,
 so it sets `MLENGINE_PLAYER_REBUILD_MAX=0` unless you set a value. The slow player calls of a rebuild run on the sampler thread
-without the player lock; the video thread gets NOT_PREPARED meanwhile. The result of each step is `rb=open/addv/disp/prep`
-in the `ML-ERROR` line (-99 = not reached). The "no playing time" rebuild never waits longer than `MLENGINE_FATAL_STALL_MS`.
+without the player lock, so the video thread gets NOT_PREPARED meanwhile. The `ML-ERROR` line shows
+`rb=open/addv/disp/prep` and the AC-3 stream registration result `rb_adda` (-99 = skipped or not reached).
+The "no playing time" rebuild never waits longer than `MLENGINE_FATAL_STALL_MS`.
 
 **Fatal watchdogs.** These end the session with an `ML-ERROR` line (the host reads
 it from `ml_engine_running()`) and record the raw player state (`state=`). The player
@@ -432,8 +444,12 @@ docker run --rm --network none -v "$PWD":/work/repo \
 ```bash
 git submodule update --init --depth 1 third_party/moonlight-tizen
 sh tests/build-esplus-ecore-test.sh   # engine: player, video, audio, pad, start settings, ML-ERROR line
+sh tests/build-audio-ac3-test.sh      # real AC-3 encoder and playback resync with a simulated player
 node tests/mlbridge_test.js           # UI bridge
 ```
+
+The AC-3 test uses `pkg-config` to locate FFmpeg's host libraries
+(`libavcodec-dev` and `libavutil-dev` on Debian and Ubuntu).
 
 CI runs them on every pull request (`.github/workflows/tests.yml`). `AGENTS.md` lists
 which test to run after which change.

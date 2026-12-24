@@ -1,6 +1,6 @@
 name: Host self-tests
 
-# Runs the host self-tests: player/window, UI bridge, XML parser, access-unit
+# Runs the host self-tests: player/window, AC-3, UI bridge, XML parser, access-unit
 # splitter. They run on the plain GitHub runner; no TV and no TV libraries needed.
 
 on:
@@ -22,6 +22,14 @@ jobs:
 
       - name: Player, window, sink, diag, pad and audio tests
         run: sh tests/build-esplus-ecore-test.sh
+
+      - name: Install host FFmpeg development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libavcodec-dev libavutil-dev
+
+      - name: AC-3 encoder and resync tests
+        run: sh tests/build-audio-ac3-test.sh
 
       - name: UI bridge test
         run: node tests/mlbridge_test.js

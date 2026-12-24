@@ -128,6 +128,11 @@ void ml_ac3_submit(uint64_t video_ms, unsigned epoch) {
   if (queued && (!timeline_valid || timeline_epoch != epoch || next_ms + 128 < video_ms)) {
     if (timeline_valid && timeline_epoch == epoch)
       __atomic_fetch_add(&esplus_stats.aout_underruns, 1, __ATOMIC_RELAXED);
+    /* Rebasing old packets to the current video PTS would preserve their latency. */
+    unsigned stale = queued - 1;
+    read_at = (read_at + stale) % QUEUE_FRAMES;
+    queued = 1;
+    __atomic_fetch_add(&esplus_stats.aout_drops, stale, __ATOMIC_RELAXED);
     timeline_valid = 1;
     timeline_epoch = epoch;
     next_ms = video_ms;
