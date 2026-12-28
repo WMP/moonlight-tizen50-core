@@ -12,6 +12,9 @@
 #include "mldiag.h"
 #include "esplus_stats.h"
 #include "esplusplayer_tv50.h"
+#ifdef ML_ENABLE_AC3
+#include "audio_ac3.h"
+#endif
 int ecore_cnt, wl2_cnt, disp_ok = 1, win_ok = 1, calls_off_main;
 int ecore_init(void) { return ++ecore_cnt; }
 int ecore_shutdown(void) { return --ecore_cnt; }
@@ -48,6 +51,24 @@ int esplusplayer_close(esplusplayer_handle h) { (void)h; close_calls++; if (clos
 int esplusplayer_stop(esplusplayer_handle h) { (void)h; stop_calls++; return 1; }
 static esplusplayer_video_stream_info last_vinfo;
 int esplusplayer_add_video_stream_info(esplusplayer_handle h, const esplusplayer_video_stream_info *i) { (void)h; addv_calls++; last_vinfo = *i; return 1; }
+#ifdef ML_ENABLE_AC3
+static int adda_calls, adda_ok;
+static int add_audio(esplusplayer_handle h, const esplusplayer_audio_stream_info *info) {
+  assert(h && info->mime_type == ESPLUSPLAYER_AUDIO_MIME_TYPE_AC3);
+  adda_calls++;
+  return adda_ok;
+}
+void *fake_dlopen(const char *name, int flags) {
+  (void)flags;
+  return strcmp(name, "libesplusplayer.so") == 0 ? &pl : NULL;
+}
+void *fake_dlsym(void *h, const char *symbol) {
+  if (strcmp(symbol, "esplusplayer_add_audio_stream_info") != 0) return NULL;
+  assert(h == &pl);
+  return add_audio;
+}
+int fake_dlclose(void *h) { assert(h == &pl); return 0; }
+#endif
 static esplusplayer_prepare_async_done_cb cb_prepared;
 static esplusplayer_error_cb cb_error;
 static esplusplayer_buffer_status_cb cb_buffer;
@@ -468,6 +489,28 @@ int main(int argc, char **argv) {
     /* A: no player: submit answers NOT_PREPARED and reaches neither start() nor submit_packet() */
     { int c = sp_calls, s0 = start_calls; cb_prepared(1); vsub(5); assert(sp_calls == c && start_calls == s0); }
     esplus_close(); start_ret = 1;
+#ifdef ML_ENABLE_AC3
+    /* Restore the AC-3 stream on rebuild, or report the failed registration and stop. */
+    for (int rebuild_ok = 0; rebuild_ok <= 1; rebuild_ok++) {
+      char line[4096];
+      mldiag_reset(NULL);
+      start_ret = 0;
+      esplus_create_open();
+      assert(esplus_set_window(1280, 720) == 0 && esplus_add_video_info(&vi) == 1);
+      adda_calls = 0; adda_ok = 1;
+      assert(esplus_enable_ac3() == 1 && adda_calls == 1);
+      cb_prepared(1); esplus_prepare(); vsub(0);
+      adda_ok = rebuild_ok;
+      esplus_sample_tick(1000);
+      assert(adda_calls == 2 && async_n == rebuild_ok);
+      assert(esplus_stats.fatal == (rebuild_ok ? 0 : ML_ERR_PLAYER_NOT_STARTED));
+      run_async();
+      mldiag_fail(-110, -1, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+      mldiag_last(line, sizeof line);
+      assert(strstr(line, rebuild_ok ? "rb=1/1/1/1 rb_adda=1" : "rb=1/1/-99/-99 rb_adda=0"));
+      esplus_close(); start_ret = 1;
+    }
+#endif
   }
   /* e: sampler thread starts at prepare, stops promptly at close */
   setenv("MLENGINE_DEPTH_POLL_MS", "50", 1);

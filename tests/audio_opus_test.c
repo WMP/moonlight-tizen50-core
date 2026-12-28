@@ -15,6 +15,9 @@
 #include "esplus_stats.h"
 #include "mlengine.h"
 #include "mldiag.h"
+#ifdef ML_ENABLE_AC3
+#include "audio_ac3.h"
+#endif
 
 /* the fake seam: audio_opus.c makes these non-static under ML_AUDIO_IO_FAKE */
 typedef struct ml_audio_out_s *ml_audio_out_h;
@@ -28,6 +31,17 @@ extern int (*ml_aio_get_buffer_size)(ml_audio_out_h out, int *size);
 void LiInitializeAudioCallbacks(PAUDIO_RENDERER_CALLBACKS c) { memset(c, 0, sizeof *c); }
 void AudEsplus_FillCallbacks(PAUDIO_RENDERER_CALLBACKS cb);
 esplus_stats_t esplus_stats;
+
+#ifdef ML_ENABLE_AC3
+static int want_ac3, ac3_encoder_ok, ac3_close_calls, ac3_player_calls, esplus_prepare_calls;
+int ml_ac3_waiting(void) { return want_ac3; }
+void ml_ac3_ready(int active) { assert(!active); want_ac3 = 0; }
+int ml_ac3_open(int rate, int channels) { assert(rate == 48000 && channels == 6); return ac3_encoder_ok; }
+int esplus_enable_ac3(void) { ac3_player_calls++; return 0; }
+void ml_ac3_close(void) { ac3_close_calls++; }
+void esplus_prepare(void) { esplus_prepare_calls++; }
+void ml_ac3_feed(const short *input, int frames) { (void)input; (void)frames; assert(0 && "AC-3 should have fallen back"); }
+#endif
 
 /* the host callback stub: records what audio_opus.c hands over */
 static int n_cb, last_samples, last_ch, last_rate;
@@ -224,6 +238,25 @@ int main(void) {
   assert(cb.init(0, &cfg6, NULL, 0) == 0);
   assert(create_calls == 0 && ml_engine_get_audio_route() == 1);
   cb.stop(); cb.cleanup();
+
+#ifdef ML_ENABLE_AC3
+  /* Distinguish encoder startup failure from player stream registration failure. */
+  for (int encoder_ok = 0; encoder_ok <= 1; encoder_ok++) {
+    char line[4096];
+    mldiag_reset(NULL);
+    want_ac3 = 1;
+    ac3_encoder_ok = encoder_ok;
+    ac3_player_calls = ac3_close_calls = esplus_prepare_calls = 0;
+    assert(cb.init(0, &cfg6, NULL, 0) == 0);
+    assert(ml_engine_get_audio_route() == 1 && !want_ac3);
+    assert(ac3_player_calls == encoder_ok && ac3_close_calls == 1 && esplus_prepare_calls == 1);
+    mldiag_fail(-1, -1, NULL, 0, 0, 0, 0, 0, 0, 0, 0);
+    mldiag_last(line, sizeof line);
+    assert(strstr(line, " | aout webaudio fallback=native reason=channels-6 "));
+    assert(strstr(line, encoder_ok ? " ac3_fallback=player-stream " : " ac3_fallback=encoder-init "));
+    cb.stop(); cb.cleanup();
+  }
+#endif
 
   /* === second session after all that: native again (state fully reset) === */
   mldiag_reset(NULL);

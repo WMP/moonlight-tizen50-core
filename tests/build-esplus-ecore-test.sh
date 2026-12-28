@@ -34,7 +34,7 @@ ar rcs "$DECD/libopus_dec.a" $objs
 gcc -std=gnu11 -Wall -Wextra -Werror -I"$OPUS/include" -o "$OUT-opusdec-test" "$HERE/opus_dec_link_test.c" "$DECD/libopus_dec.a" -lm
 "$OUT-opusdec-test"
 for D in "" "-DMLT_TRACE"; do
-  gcc -std=gnu11 -Wall -Wextra -Werror $D '-D_Static_assert(a,b)=' -I"$R" -I"$R/mlclient" \
+  gcc -std=gnu11 -Wall -Wextra -Werror $D -DML_ENABLE_AC3 -Ddlopen=fake_dlopen -Ddlsym=fake_dlsym -Ddlclose=fake_dlclose '-D_Static_assert(a,b)=' -I"$R" -I"$R/mlclient" \
     -o "$OUT" "$HERE/esplus_ecore_test.c" "$R/mlclient/esplus_player.c" "$R/mlclient/mldiag.c" -lpthread -ldl
   "$OUT" 2>/dev/null
   gcc -std=gnu11 -Wall -Wextra -Werror $D -DNO_OSD_SYMS '-D_Static_assert(a,b)=' -I"$R" -I"$R/mlclient" \
@@ -53,7 +53,7 @@ for D in "" "-DMLT_TRACE"; do
   gcc -std=gnu11 -Wall -Wextra -Werror $D -I"$R/mlclient" -I"$LC" -I"$R/third_party/moonlight-tizen/libgamestream" \
     -o "$OUT-api" "$HERE/engine_api_test.c" "$R/mlclient/engine_api.c" "$R/mlclient/mldiag.c" -lpthread -ldl
   "$OUT-api" 2>/dev/null
-  gcc -std=gnu11 -Wall -Wextra -Werror $D -DML_AUDIO_IO_FAKE '-D_Static_assert(a,b)=' -I"$R" -I"$R/mlclient" -I"$LC" -I"$R/third_party/moonlight-tizen/libgamestream" -I"$OPUS/include" \
+  gcc -std=gnu11 -Wall -Wextra -Werror $D -DML_AUDIO_IO_FAKE -DML_ENABLE_AC3 '-D_Static_assert(a,b)=' -I"$R" -I"$R/mlclient" -I"$LC" -I"$R/third_party/moonlight-tizen/libgamestream" -I"$OPUS/include" \
     -o "$OUT-audio" "$HERE/audio_opus_test.c" "$R/mlclient/audio_opus.c" "$R/mlclient/mldiag.c" "$OPUSD/libopus_host.a" \
     -lpthread -ldl -lm
   "$OUT-audio" 2>/dev/null

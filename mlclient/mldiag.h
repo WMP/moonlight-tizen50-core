@@ -22,7 +22,7 @@ void mldiag_cc_line(const char *line);                    /* one moonlight-commo
 void mldiag_video_setup(int fmt, int w, int h, int fps, int rc);
 void mldiag_video_du(int is_idr);                         /* every decode unit */
 void mldiag_submit(int is_video, int ok, int status, unsigned long long pts_ms);   /* esplus_submit result: ok != 0 = success, else the player status (0 = NOT_PREPARED); pts_ms of the packet */
-void mldiag_player(const char *what, int rc);             /* "open", "win", "prep", "pdone" (prepare_async_done), "start", "rb_open"/"rb_addv"/"rb_disp"/"rb_prep" (the player rebuild steps; -99 = not reached), "state" (raw esplusplayer_get_state at a fatal stop) or "err" (a player error: only its first time is kept) */
+void mldiag_player(const char *what, int rc);             /* "open", "win", "prep", "pdone" (prepare_async_done), "start", "rb_open"/"rb_addv"/"rb_adda"/"rb_disp"/"rb_prep" (the player rebuild steps; -99 = not reached), "state" (raw esplusplayer_get_state at a fatal stop) or "err" (a player error: only its first time is kept) */
 /* /launch or /resume URL about to be sent: remembers the mode, rikey and rikeyid (not printed). The next
    mldiag_reset(cfg) compares them with the session's key and forgets them. Survives mldiag_reset. */
 void mldiag_note_launch(const char *url);
@@ -34,11 +34,14 @@ void mldiag_pad(int arrival, int rc);
 void mldiag_adec(int ok, int err);
 /* Audio output (audio_opus.c): which path is active. 0 = not decided yet, 1 = the host audio callback
    (web UI / Web Audio), 2 = none (no callback), 3 = native audio-io (audio_out_*), 4 = native failed,
-   fell back to the callback. One frame handed to the output (bytes of PCM).
+   fell back to the callback, 5 = AC-3 via ESPlusPlayer. One frame handed to the output (bytes of PCM).
    The host's dropped audio frames of this session (ml_engine_set_audio_drops; last report kept).
    Native counters (path 3/4): written frames, underruns, overruns, dropped bytes (latency cap) and
    the ring-buffer fill in ms at read time. */
 void mldiag_aout(int has_cb);
+void mldiag_aout_ac3(void);
+enum { MLDIAG_AC3_ENCODER_INIT = 1, MLDIAG_AC3_PLAYER_STREAM };
+void mldiag_ac3_fallback(int reason);  /* recorded independently of the PCM path selected after AC-3 fails */
 void mldiag_aout_native(int active);   /* audio_opus.c: native output came up (1) or fell back (0) */
 void mldiag_aout_reason(const char *reason);   /* audio_opus.c: why native output is not used ("" = none yet) */
 void mldiag_anative(unsigned frames, unsigned underruns, unsigned overruns, unsigned drops, int buf_ms);
