@@ -736,6 +736,25 @@ test('gamepad: one arrival, state only on change, Y inverted, triggers scaled, n
   listener([{ key: 'event', value: 'streamTerminated: 0' }]);
 });
 
+test('gamepad: controller type from the vendor id, with and without the 0x that Tizen 5.0 TVs add', async function () {
+  var ids = [
+    ['"Wireless Controller" (STANDARD GAMEPAD Vendor: 0x054c Product 0x09cc)', '2'],   // DualShock 4 on a 2019 Q70R
+    ['Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)', '2'],
+    ['Pad (STANDARD GAMEPAD Vendor: 0x045e Product 0x02fd)', '1'],
+    ['Pad (STANDARD GAMEPAD Vendor: 0x057e Product 0x2009)', '3'],
+    ['Pad (STANDARD GAMEPAD Vendor: 0x1234 Product 0x054c)', '0']
+  ];
+  for (var i = 0; i < ids.length; i++) {
+    sent.length = 0;
+    pads = [mkpad(ids[i][0], 5)];
+    listener([{ key: 'event', value: 'Connection Established' }]);
+    advance(8);
+    assert.strictEqual(padMsgs()[0].type, ids[i][1], ids[i][0]);
+    listener([{ key: 'event', value: 'streamTerminated: 0' }]);
+  }
+  pads = [];
+});
+
 test('gamepad: flipAB mapping and removal message', async function () {
   sent.length = 0;
   var a = []; a[16] = true; a[17] = false;

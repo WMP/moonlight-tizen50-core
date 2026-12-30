@@ -348,7 +348,7 @@
     return r;
   }
   function padType(id) {
-    var l = String(id || '').toLowerCase();
+    var l = String(id || '').toLowerCase().replace(/(vendor: ?)0x/g, '$1');   // Tizen 5.0 writes "Vendor: 0x054c"
     if (!l) return 0;
     function has(x) { return l.indexOf(x) >= 0; }
     if (has('vendor: 054c') || has('vendor:054c') || l.indexOf('054c-') === 0 || has('dualsense') || has('dualshock') ||
